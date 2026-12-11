@@ -85,6 +85,10 @@ class ControlPlaneAclManager(logger.Logger):
 
     ACL_TABLE_TYPE_CTRLPLANE = "CTRLPLANE"
 
+    # Stage selects the target chain.
+    ACL_TABLE_STAGE_INGRESS = "ingress"
+    ACL_TABLE_STAGE_EGRESS = "egress"
+
     BFD_SESSION_TABLE = "BFD_SESSION_TABLE"
     VXLAN_TUNNEL_TABLE = "VXLAN_TUNNEL"
     DPU_TABLE = "DPU"
@@ -592,6 +596,13 @@ class ControlPlaneAclManager(logger.Logger):
         else:
             return False
 
+    def get_acl_table_stage(self, table_data):
+        """Return 'ingress'/'egress', or None if unsupported (default: ingress)."""
+        stage = str(table_data.get("stage", self.ACL_TABLE_STAGE_INGRESS)).strip().lower()
+        if stage in (self.ACL_TABLE_STAGE_INGRESS, self.ACL_TABLE_STAGE_EGRESS):
+            return stage
+        return None
+
     def setup_dhcp_chain(self, namespace):
         all_chains = self.get_chain_list(self.iptables_cmd_ns_prefix[namespace], [""])
         dhcp_chain_exist = "DHCP" in all_chains
@@ -812,7 +823,7 @@ class ControlPlaneAclManager(logger.Logger):
         self._tables_db_info = config_db_connector.get_table(self.ACL_TABLE)
         self._rules_db_info = config_db_connector.get_table(self.ACL_RULE)
 
-        num_ctrl_plane_acl_rules = 0
+        num_ingress_acl_rules = 0
 
         # Walk the ACL tables
         for (table_name, table_data) in self._tables_db_info.items():
@@ -825,6 +836,15 @@ class ControlPlaneAclManager(logger.Logger):
             # Ignore non-control-plane ACL tables
             if table_data["type"] != self.ACL_TABLE_TYPE_CTRLPLANE:
                 continue
+
+            acl_stage = self.get_acl_table_stage(table_data)
+            if acl_stage is None:
+                self.log_warning("Ignoring control plane ACL '{}' with unrecognized stage '{}'"
+                                 .format(table_name, table_data.get("stage")))
+                continue
+
+            self.log_info("Translating ACL rules for control plane ACL '{}' (stage: '{}')"
+                          .format(table_name, acl_stage))
 
             acl_services = table_data["services"]
 
@@ -917,15 +937,32 @@ class ControlPlaneAclManager(logger.Logger):
                         self.log_error("ACL rule does not contain PACKET_ACTION property")
                         continue
 
+                    # IN_PORTS (-i) applies to ingress rules only.
+                    if "IN_PORTS" in rule_props and rule_props["IN_PORTS"]:
+                        if acl_stage == self.ACL_TABLE_STAGE_EGRESS:
+                            self.log_warning("IN_PORTS is not supported for egress stage ACL '{}' rule '{}'; installing rule without interface match".format(table_name, priority))
+                            in_ports = [None]
+                        else:
+                            # Emit one rule per interface; -i takes a single name.
+                            in_ports = [p.strip() for p in str(rule_props["IN_PORTS"]).split(",") if p.strip()]
+                            if not in_ports:
+                                self.log_warning("ACL table '{}' rule '{}' has IN_PORTS '{}' with no valid interface entries; ignoring rule".format(table_name, priority, rule_props["IN_PORTS"]))
+                                continue
+                    else:
+                        in_ports = [None]
+
                     # Apply the rule to the default protocol(s) for this ACL service
                     for ip_protocol in ip_protocols:
                         for dst_port in dst_ports:
                             rule_cmd = ["ip6tables"] if table_ip_version == 6 else ["iptables"]
 
-                            if namespace != DEFAULT_NAMESPACE and self.ACL_SERVICES[acl_service]["multi_asic_ns_to_host_fwd"]:
+                            if acl_stage == self.ACL_TABLE_STAGE_EGRESS:
+                                rule_cmd += ["-A", "OUTPUT"]
+                            elif namespace != DEFAULT_NAMESPACE and self.ACL_SERVICES[acl_service]["multi_asic_ns_to_host_fwd"]:
                                 rule_cmd += ["-A", "FORWARD"]
                             else:
                                 rule_cmd += ["-A", "INPUT"]
+
                             if ip_protocol != "any":
                                 rule_cmd += ["-p", str(ip_protocol)]
 
@@ -943,31 +980,35 @@ class ControlPlaneAclManager(logger.Logger):
                             elif "DST_IP" in rule_props and rule_props["DST_IP"]:
                                 rule_cmd += ["-d", str(rule_props["DST_IP"])]
 
-                            if "IN_PORTS" in rule_props and rule_props["IN_PORTS"]:
-                                rule_cmd += ["-i", str(rule_props["IN_PORTS"])]
+                            for in_port in in_ports:
+                                port_rule_cmd = list(rule_cmd)
+                                if in_port:
+                                    port_rule_cmd += ["-i", in_port]
 
-                            # Destination port 0 is reserved/unused port, so, using it to apply the rule to all ports.
-                            if dst_port != "0":
-                                rule_cmd += ["--dport", str(dst_port)]
+                                # Destination port 0 is reserved/unused port, so, using it to apply the rule to all ports.
+                                if dst_port != "0":
+                                    port_rule_cmd += ["--dport", str(dst_port)]
 
-                            # If there are TCP flags present and ip protocol is TCP, append them
-                            if ip_protocol == "tcp" and "TCP_FLAGS" in rule_props and rule_props["TCP_FLAGS"]:
-                                tcp_flags, tcp_flags_mask = rule_props["TCP_FLAGS"].split("/")
+                                # If there are TCP flags present and ip protocol is TCP, append them
+                                if ip_protocol == "tcp" and "TCP_FLAGS" in rule_props and rule_props["TCP_FLAGS"]:
+                                    tcp_flags, tcp_flags_mask = rule_props["TCP_FLAGS"].split("/")
 
-                                tcp_flags = int(tcp_flags, 16)
-                                tcp_flags_mask = int(tcp_flags_mask, 16)
+                                    tcp_flags = int(tcp_flags, 16)
+                                    tcp_flags_mask = int(tcp_flags_mask, 16)
 
-                                if tcp_flags_mask > 0:
-                                    rule_cmd += ["--tcp-flags", "{}".format(self.parse_int_to_tcp_flags(tcp_flags_mask)), "{}".format(self.parse_int_to_tcp_flags(tcp_flags))]
+                                    if tcp_flags_mask > 0:
+                                        port_rule_cmd += ["--tcp-flags", "{}".format(self.parse_int_to_tcp_flags(tcp_flags_mask)), "{}".format(self.parse_int_to_tcp_flags(tcp_flags))]
 
-                            # Append the packet action as the jump target
-                            rule_cmd += ["-j", "{}".format(rule_props["PACKET_ACTION"])]
+                                # Append the packet action as the jump target
+                                port_rule_cmd += ["-j", "{}".format(rule_props["PACKET_ACTION"])]
 
-                            iptables_cmds.append(self.iptables_cmd_ns_prefix[namespace] + rule_cmd)
-                            num_ctrl_plane_acl_rules += 1
+                                iptables_cmds.append(self.iptables_cmd_ns_prefix[namespace] + port_rule_cmd)
+                                if acl_stage == self.ACL_TABLE_STAGE_INGRESS:
+                                    num_ingress_acl_rules += 1
 
-
-                service_to_source_ip_map.update({ acl_service:{ "ipv4":ipv4_src_ip_set, "ipv6":ipv6_src_ip_set } })
+                # NAT forwarding is only meaningful for ingress source IPs.
+                if acl_stage == self.ACL_TABLE_STAGE_INGRESS:
+                    service_to_source_ip_map.update({ acl_service:{ "ipv4":ipv4_src_ip_set, "ipv6":ipv6_src_ip_set } })
 
         # Add iptables commands to block ip2me traffic
         iptables_cmds += self.generate_block_ip2me_traffic_iptables_commands(namespace, config_db_connector)
@@ -984,9 +1025,8 @@ class ControlPlaneAclManager(logger.Logger):
         iptables_cmds.append(self.iptables_cmd_ns_prefix[namespace] + ['ip6tables', '-A', 'INPUT', '-p', 'udp', '-m', 'hl', '--hl-lt', '2', '--dport', '1025:65535', '-j', 'ACCEPT'])
         iptables_cmds.append(self.iptables_cmd_ns_prefix[namespace] + ['ip6tables', '-A', 'INPUT', '-p', 'tcp', '-m', 'hl', '--hl-lt', '2', '--dport', '1025:65535', '-j', 'ACCEPT'])
 
-        # Finally, if the device has control plane ACLs configured,
-        # add iptables/ip6tables commands to drop all other incoming packets
-        if num_ctrl_plane_acl_rules > 0:
+        # Implicit DROP for ingress rules only.
+        if num_ingress_acl_rules > 0:
             iptables_cmds.append(self.iptables_cmd_ns_prefix[namespace] + ['iptables', '-A', 'INPUT', '-j', 'DROP'])
             iptables_cmds.append(self.iptables_cmd_ns_prefix[namespace] + ['ip6tables', '-A', 'INPUT', '-j', 'DROP'])
             if namespace != DEFAULT_NAMESPACE:
