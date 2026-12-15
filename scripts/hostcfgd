@@ -1709,7 +1709,25 @@ class PamLimitsCfg(object):
     def read_max_sessions_config(self, ssh_server_policies):
         if ssh_server_policies is not None:
             max_sess_cfg = ssh_server_policies.get('max_sessions', 0)
-            self.max_sessions = max_sess_cfg if max_sess_cfg != 0 else None
+        else:
+            max_sess_cfg = 0
+        try:
+            max_sess_cfg = int(max_sess_cfg)
+        except (TypeError, ValueError):
+            # 0 means unlimited - no maxsyslogins line is rendered
+            self.max_sessions = None
+            return
+        if max_sess_cfg <= 0:
+            # 0 means unlimited - no maxsyslogins line is rendered
+            self.max_sessions = None
+            return
+        # pam_limits counts the login attempt in progress when checking the
+        # maxsyslogins limit, and its systemd-logind backend refuses a limit
+        # of 1 ("Maxlogin limit needs to be 2 or higher with systemd-logind").
+        # Raise the internal limit by 1 so that a configured value of N
+        # allows exactly N concurrent sessions, and 1 is enforced instead of
+        # being ignored.
+        self.max_sessions = str(max_sess_cfg + 1)
 
     # Read localhost config
     def read_localhost_config(self, localhost):

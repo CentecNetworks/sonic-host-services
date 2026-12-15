@@ -1155,3 +1155,37 @@ class TestDeviceMetaCfgLoad(TestCase):
         mock_syslog.assert_has_calls(expected_syslog_calls, any_order=False)
         mock_realpath.assert_not_called()
         mock_run_cmd.assert_not_called()
+
+
+class TestPamLimitsMaxSessions(TestCase):
+    """
+        The maxsyslogins value rendered into /etc/security/limits.conf is
+        the configured max_sessions raised by 1: pam_limits counts the
+        login attempt in progress, and its systemd-logind backend refuses
+        a limit of 1 ("Maxlogin limit needs to be 2 or higher with
+        systemd-logind"). With the offset, a configured value of N allows
+        exactly N concurrent sessions and 1 is enforced.
+    """
+    def setUp(self):
+        self.pam_cfg = hostcfgd.PamLimitsCfg(None)
+
+    def test_max_sessions_offset(self):
+        self.pam_cfg.read_max_sessions_config({'max_sessions': '1'})
+        self.assertEqual(self.pam_cfg.max_sessions, '2')
+        self.pam_cfg.read_max_sessions_config({'max_sessions': '5'})
+        self.assertEqual(self.pam_cfg.max_sessions, '6')
+
+    def test_max_sessions_unlimited(self):
+        self.pam_cfg.read_max_sessions_config({'max_sessions': '0'})
+        self.assertIsNone(self.pam_cfg.max_sessions)
+        self.pam_cfg.read_max_sessions_config({})
+        self.assertIsNone(self.pam_cfg.max_sessions)
+
+    def test_max_sessions_reset_on_row_removal(self):
+        self.pam_cfg.read_max_sessions_config({'max_sessions': '5'})
+        self.pam_cfg.read_max_sessions_config(None)
+        self.assertIsNone(self.pam_cfg.max_sessions)
+
+    def test_max_sessions_invalid_value(self):
+        self.pam_cfg.read_max_sessions_config({'max_sessions': 'garbage'})
+        self.assertIsNone(self.pam_cfg.max_sessions)
