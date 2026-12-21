@@ -491,11 +491,11 @@ class TestHostcfgdDaemon(TestCase):
                     call(['systemctl', 'stop', 'chrony']),
                     call(['systemctl', 'restart', 'interfaces-config']),
                     call(['systemctl', 'start', 'chrony']),
-                    call(['ip', '-4', 'route', 'del', 'default', 'dev', 'eth0', 'metric', '202'])
+                    call(['ip', '-4', 'route', 'del', 'default', 'dev', 'eth0'])
                 ]
                 mocked_subprocess.check_call.assert_has_calls(expected)
                 expected = [
-                    call(['cat', '/proc/net/route'], ['grep', '-E', r"eth0\s+00000000\s+[0-9A-Z]+\s+[0-9]+\s+[0-9]+\s+[0-9]+\s+202"], ['wc', '-l'])
+                    call(['cat', '/proc/net/route'], ['grep', '-E', r"eth0\s+00000000\s+[0-9A-Z]+\s+[0-9]+\s+[0-9]+\s+[0-9]+\s+[0-9]+"], ['wc', '-l'])
                 ]
                 mocked_check_output.assert_has_calls(expected)
 
@@ -514,7 +514,7 @@ class TestHostcfgdDaemon(TestCase):
 
                 mgmtiface.update_mgmt_vrf({'mgmtVrfEnabled' : "true"})
                 expected = [
-                    call(['cat', '/proc/net/route'], ['grep', '-E', r"eth0\s+00000000\s+[0-9A-Z]+\s+[0-9]+\s+[0-9]+\s+[0-9]+\s+202"], ['wc', '-l'])
+                    call(['cat', '/proc/net/route'], ['grep', '-E', r"eth0\s+00000000\s+[0-9A-Z]+\s+[0-9]+\s+[0-9]+\s+[0-9]+\s+[0-9]+"], ['wc', '-l'])
                 ]
                 mocked_check_output.assert_has_calls(expected)
                 assert mgmtiface.mgmt_vrf_enabled == "true"

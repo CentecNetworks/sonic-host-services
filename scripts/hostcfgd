@@ -1971,7 +1971,7 @@ class MgmtIfaceCfg(object):
             """
             try:
                 cmd0 = ['cat', '/proc/net/route']
-                cmd1 = ['grep', '-E', r"eth0\s+00000000\s+[0-9A-Z]+\s+[0-9]+\s+[0-9]+\s+[0-9]+\s+202"]
+                cmd1 = ['grep', '-E', r"eth0\s+00000000\s+[0-9A-Z]+\s+[0-9]+\s+[0-9]+\s+[0-9]+\s+[0-9]+"]
                 cmd2 = ['wc', '-l']
                 run_cmd_pipe(cmd0, cmd1, cmd2, True, True)
             except subprocess.CalledProcessError:
@@ -1979,7 +1979,7 @@ class MgmtIfaceCfg(object):
                                               'eth0 route')
                 return
 
-            run_cmd(["ip", "-4", "route", "del", "default", "dev", "eth0", "metric", "202"], False)
+            run_cmd(["ip", "-4", "route", "del", "default", "dev", "eth0"], False)
 
 class RSyslogCfg(object):
     """Remote syslog config daemon
