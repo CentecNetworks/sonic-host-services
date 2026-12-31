@@ -86,6 +86,32 @@ CACLMGRD_IP2ME_TEST_VECTOR = [
         },
     ],
     [
+        "One VLAN interface, /32",
+        {
+            "config_db": {
+                "MGMT_INTERFACE": {
+                    "eth0|172.18.0.100/24": {
+                        "gwaddr": "172.18.0.1"
+                    }
+                },
+                "LOOPBACK_INTERFACE": {},
+                "VLAN_INTERFACE": {
+                    "Vlan20|20.1.1.1/32": {},
+                },
+                "PORTCHANNEL_INTERFACE": {},
+                "INTERFACE": {},
+                "DEVICE_METADATA": {
+                    "localhost": {
+                    }
+                },
+                "FEATURE": {},
+            },
+            "return": [
+                ['iptables', '-A', 'INPUT', '-d', '20.1.1.1/32', '-j', 'DROP'],
+            ],
+        },
+    ],
+    [
         "One interface of each type, IPv6, /64 - block all interfaces but MGMT",
         {
             "config_db": {
